@@ -1,0 +1,3 @@
+# OP10 — final main-honey removal candidate
+
+DOCX paras 50–51: remove all remaining two/four honey bodies for processing, remove both large excluders, reinstall three roof/riser pairs, keep sections separate. Distinguish actual processing/removal from measured extraction. Existing OP08 is unchanged. New `season_end` transition uses existing detached body/item/frame movement planner, explicit factual confirmations, exact revision and replay validation, no invented kilograms or frame extraction status, rejects reinstall within same process. No new runtime UI, production activation or migration. Already-zero seasonal closing and later winter transition still need durable lifecycle and historical replay support. No release. Tests pending.

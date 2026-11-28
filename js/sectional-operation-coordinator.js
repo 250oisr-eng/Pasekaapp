@@ -237,6 +237,7 @@ function inspectHoneyCycles(state,record,layout,initialIds,initialExcluderIds,pu
  if(!Array.isArray(source)||!source.length){bad('journal_missing');return {errors,hasCycles:false};}
  let current={purpose,bodyIds:initialIds.slice(),excluderIds:sorted(initialExcluderIds)},last=Date.parse(startedAt),closed=null;
  const seen=new Set(),extractionIds=new Set(),moveIds=new Set();
+ let seasonEnded=false;
  const stack=s=>s==null?null:{purpose:s.purpose,bodyIds:rows(s.bodyIds),excluderIds:sorted(rows(s.excluders).map(x=>x?.itemId))};
  const validStack=s=>isObject(s)&&['early','main'].includes(s.purpose)&&allUnique(s.bodyIds)&&[2,4].includes(s.bodyIds.length)&&allUnique(s.excluderIds)&&s.excluderIds.length===2;
  const slotRows=()=>rows(layout?.stacks);
@@ -244,8 +245,10 @@ function inspectHoneyCycles(state,record,layout,initialIds,initialExcluderIds,pu
  const validClosure=a=>Array.isArray(a)&&a.length===3&&allUnique(a.flatMap(x=>[x?.coverItemId,x?.topRiserItemId]))&&eq(a.map(x=>x.stackId),slotRows().map(x=>x.id));
  if(!validStack(current)||!Number.isFinite(last))bad('initial_state_invalid');
  for(const t of source){
-  if(!isObject(t)||!nonEmpty(t.transitionId)||seen.has(t.transitionId)||t.hiveId!==record.hiveId||t.techProcessId!==record.id||t.layoutId!==layout?.id||!validDate(t.occurredAt)||Date.parse(t.occurredAt)<last||!['extract','install'].includes(t.kind)){bad('transition_invalid',t?.transitionId);continue}
-  const id=t.transitionId,at=t.occurredAt,extract=t.kind==='extract',prior=stack(t.priorHoneyStack),next=stack(t.nextHoneyStack);
+  if(!isObject(t)||!nonEmpty(t.transitionId)||seen.has(t.transitionId)||t.hiveId!==record.hiveId||t.techProcessId!==record.id||t.layoutId!==layout?.id||!validDate(t.occurredAt)||Date.parse(t.occurredAt)<last||!['extract','install','season_end'].includes(t.kind)){bad('transition_invalid',t?.transitionId);continue}
+  const id=t.transitionId,at=t.occurredAt,harvest=t.kind==='extract',end=t.kind==='season_end',extract=harvest||end,prior=stack(t.priorHoneyStack),next=stack(t.nextHoneyStack);
+  if(seasonEnded){bad('transition_after_season_end',id);continue;}
+  if(end){seasonEnded=true;if(prior?.purpose!=='main'||t.seasonEndedConfirmed!==true||t.honeyBodiesRemovedForProcessingConfirmed!==true||t.excludersStoredConfirmed!==true||t.coversReinstalledConfirmed!==true)bad('season_end_confirmation_missing',id);}
   seen.add(id);last=Date.parse(at);
   if(!eq(prior,current)||!(extract?validStack(prior)&&next===null:prior===null&&validStack(next))){bad('chain_mismatch',id);continue}
   const active=extract?prior:next,bodyIds=active.bodyIds;
@@ -253,7 +256,7 @@ function inspectHoneyCycles(state,record,layout,initialIds,initialExcluderIds,pu
   if(historicalPairs.some(x=>!x.ok)||!eq(historicalPairs.map(x=>x.pairId),rows(t.pairIds).flatMap(id=>[id,id])))bad('historical_pair_evidence_invalid',id);
   if(!eq(t.bodyIds,bodyIds)||!allUnique(t.pairIds)||t.pairIds.length!==bodyIds.length/2||!validClosure(t.closedStacks)||!eq(t.closedAccessoryIds,t.closedStacks.flatMap(s=>[s.coverItemId,s.topRiserItemId])))bad('physical_evidence_invalid',id);
   if(!extract&&!eq(closed,t.closedStacks))bad('closure_chain_mismatch',id);
-  const op=(extract?'OP-08-EXTRACT:':'OP-08-INSTALL:')+id,storageMoves=rows(t.bodyStorageMoves);
+  const op=(end?'OP-10:':extract?'OP-08-EXTRACT:':'OP-08-INSTALL:')+id,storageMoves=rows(t.bodyStorageMoves);
   if(extract?storageMoves.length!==bodyIds.length||!allUnique(storageMoves.map(x=>x?.bodyId))||storageMoves.some(x=>!bodyIds.includes(x.bodyId)||!nonEmpty(x.storageLocation)):storageMoves.length!==0)bad('storage_evidence_invalid',id);
   for(const bodyId of bodyIds){
    const b=inventory.bodies?.[bodyId],loc={type:'sectional',hiveId:record.hiveId,layoutId:layout.id,bodyRole:'honey',position:'shared-honey-stack'};
@@ -276,7 +279,7 @@ function inspectHoneyCycles(state,record,layout,initialIds,initialExcluderIds,pu
    if(entry?.eventId)moveIds.add(entry.eventId);
   }
   const frameEvents=rows(t.frameEvents);
-  if(extract){
+  if(harvest){
    extractionIds.add(id);
    if(!Number.isFinite(t.kilograms)||t.kilograms<=0||frameEvents.length!==bodyIds.length*10||!allUnique(frameEvents.map(f=>f?.frameId))||!allUnique(frameEvents.map(f=>f?.eventId)))bad('harvest_evidence_invalid',id);
    for(const bodyId of bodyIds)if(frameEvents.filter(f=>f?.bodyId===bodyId).length!==10)bad('harvest_frame_count_invalid',id);
@@ -291,8 +294,8 @@ function inspectHoneyCycles(state,record,layout,initialIds,initialExcluderIds,pu
     const {e,i}=matches[0];
     if(e.date!==at.slice(0,10)||i.kilograms!==t.kilograms||!eq(i.boxes,bodyIds)||!eq(i.frameIds,frameEvents.map(f=>f.frameId))||i.sectional?.kind!=='full-cycle-v1'||i.sectional?.transitionId!==id||i.sectional?.layoutId!==layout.id||!eq(i.sectional?.bodyIds,bodyIds)||!eq(i.sectional?.pairIds,t.pairIds)||i.returnedAt!=null||i.returned===true)bad('extraction_record_mismatch',id);
    }
-   closed=t.closedStacks;
-  }else if(t.kilograms!=null||frameEvents.length)bad('installation_must_not_record_harvest',id);
+  }else if(t.kilograms!=null||frameEvents.length)bad(end?'season_end_must_not_record_harvest':'installation_must_not_record_harvest',id);
+  if(extract)closed=t.closedStacks;
   current=next;
  }
  if(linked.some(x=>!extractionIds.has(x.e.id)))bad('orphan_or_legacy_partial_extraction');
@@ -1032,11 +1035,14 @@ function prepareFullHoneyPhysicalTransition(state,request,deps={}){
   if(!isObject(target)||old.mode!=='SIDE_BY_SIDE'||(old.broodRows??2)!==2||!rows(record.state?.operations).some(x=>x?.operationId==='OP-07'&&x.status==='DONE'))return fail('completed_sectional_op07_required');
   const base=l=>{const x=clone(l);delete x.honeyStack;for(const stack of rows(x.stacks)){delete stack.coverItemId;delete stack.topRiserItemId}return x};
   if(JSON.stringify(base(old))!==JSON.stringify(base(target)))return fail('unrelated_layout_change');
-  const extract=request.kind==='extract',install=request.kind==='install';
+  const harvest=request.kind==='extract',end=request.kind==='season_end',extract=harvest||end,install=request.kind==='install';
+  if(rows(record.state.honeyTransitions).some(t=>t?.kind==='season_end'))return fail('season_already_ended');
+  if(end&&(request.seasonEndedConfirmed!==true||request.honeyBodiesRemovedForProcessingConfirmed!==true||request.excludersStoredConfirmed!==true||request.coversReinstalledConfirmed!==true||request.kilograms!=null))return fail('season_end_physical_confirmation_required');
   if(!extract&&!install)return fail('unknown_operation');
   const honey=extract?old.honeyStack:target.honeyStack;
   if(!isObject(honey)||!['early','main'].includes(honey.purpose)||![2,4].includes(rows(honey.bodyIds).length)||new Set(honey.bodyIds).size!==honey.bodyIds.length||!Array.isArray(honey.excluders)||honey.excluders.length!==2||!['left','right'].every(side=>honey.excluders.filter(e=>e?.side===side).length===1))return fail('complete_honey_stack_required');
-  if(extract&&(target.honeyStack!=null||!Number.isFinite(request.kilograms)||request.kilograms<=0))return fail('full_removal_and_weight_required');
+  if(end&&(honey.purpose!=='main'||target.honeyStack!=null))return fail('main_season_full_removal_required');
+  if(harvest&&(target.honeyStack!=null||!Number.isFinite(request.kilograms)||request.kilograms<=0))return fail('full_removal_and_weight_required');
   if(install&&old.honeyStack!=null)return fail('zero_honey_layout_required');
   const closed=extract?target:old,open=extract?old:target;
   const accessories=rows(closed.stacks).flatMap(s=>[s.coverItemId,s.topRiserItemId]);
@@ -1051,7 +1057,7 @@ function prepareFullHoneyPhysicalTransition(state,request,deps={}){
    for(const f of b.frames){
     if(!isObject(f)||!nonEmpty(f.frameId)||framesSeen.has(f.frameId)||f.history!=null&&!Array.isArray(f.history))return fail('invalid_frame_identity',{bodyId:id});
     framesSeen.add(f.frameId);
-    if(extract&&f.status!=='sealed')return fail('all_frames_must_be_ready',{bodyId:id,frameId:f.frameId});
+    if(harvest&&f.status!=='sealed')return fail('all_frames_must_be_ready',{bodyId:id,frameId:f.frameId});
    }
    if(install&&honey.purpose==='early'&&earlyHoneyFrameCompositionErrors(b.frames).length)return fail('early_frame_composition_invalid',{bodyId:id});
    if(!pairs.has(b.pairId))pairs.set(b.pairId,[]);pairs.get(b.pairId).push(id);
@@ -1065,8 +1071,8 @@ function prepareFullHoneyPhysicalTransition(state,request,deps={}){
   const draft=clone(state),at=request.occurredAt,used=collectEventIds(draft);
   for(const row of [...rows(draft.extractions),...rows(draft.records)])if(nonEmpty(row?.id))used.add(row.id);
   const transitionId=nextUniqueId(deps.makeId,used);if(!transitionId)return fail('transition_id_unavailable');
-  const opId=(extract?'OP-08-EXTRACT:':'OP-08-INSTALL:')+transitionId,frameEvents=[];
-  if(extract)for(const id of ids)for(const f of draft.equipmentInventory.bodies[id].frames){
+  const opId=(end?'OP-10:':extract?'OP-08-EXTRACT:':'OP-08-INSTALL:')+transitionId,frameEvents=[];
+  if(harvest)for(const id of ids)for(const f of draft.equipmentInventory.bodies[id].frames){
    const eventId=nextUniqueId(deps.makeId,used);if(!eventId)return fail('frame_history_id_unavailable');
    deps.PasekaLabels.appendFrameEvent(f,'extraction',{from:'sealed',to:'extracted',extractionId:transitionId},at,eventId);
    f.status='extracted';frameEvents.push({bodyId:id,frameId:f.frameId,eventId});
@@ -1088,18 +1094,18 @@ function prepareFullHoneyPhysicalTransition(state,request,deps={}){
    itemEvents.push({itemId:move.itemId,eventId:rows(draft.equipmentInventory.items[move.itemId].events).at(-1)?.id??null});
   }
   const after=validatePhysical(draft);if(after.length)return fail('physical_candidate_invalid',after);
-  const evidence={transitionId,kind:request.kind,hiveId:request.hiveId,techProcessId:request.techProcessId,layoutId:old.id,occurredAt:at,priorHoneyStack:clone(old.honeyStack??null),nextHoneyStack:clone(target.honeyStack??null),bodyIds:ids.slice(),pairIds:[...pairs.keys()],frameEvents,itemEvents,closedAccessoryIds:accessories,closedStacks:rows(closed.stacks).map(s=>({stackId:s.id,coverItemId:s.coverItemId,topRiserItemId:s.topRiserItemId})),bodyStorageMoves:clone(request.bodyStorageMoves||[]),kilograms:extract?request.kilograms:null};
+  const evidence={transitionId,kind:request.kind,hiveId:request.hiveId,techProcessId:request.techProcessId,layoutId:old.id,occurredAt:at,priorHoneyStack:clone(old.honeyStack??null),nextHoneyStack:clone(target.honeyStack??null),bodyIds:ids.slice(),pairIds:[...pairs.keys()],frameEvents,itemEvents,closedAccessoryIds:accessories,closedStacks:rows(closed.stacks).map(s=>({stackId:s.id,coverItemId:s.coverItemId,topRiserItemId:s.topRiserItemId})),bodyStorageMoves:clone(request.bodyStorageMoves||[]),kilograms:harvest?request.kilograms:null,...(end?{seasonEndedConfirmed:true,honeyBodiesRemovedForProcessingConfirmed:true,excludersStoredConfirmed:true,coversReinstalledConfirmed:true}:{})};
   const nextRecord=draft.sectionalTechProcesses.find(r=>r.id===record.id);
   if(nextRecord.state.honeyTransitions==null)nextRecord.state.honeyTransitions=[];
   if(!Array.isArray(nextRecord.state.honeyTransitions)||!Array.isArray(draft.extractions)||!Array.isArray(draft.records)||!Array.isArray(draft.auditLog))return fail('journal_missing');
   nextRecord.state.honeyTransitions.push(clone(evidence));nextRecord.updatedAt=at;
-  if(extract){
+  if(harvest){
    draft.extractions.push({id:transitionId,date:at.slice(0,10),createdAt:at,items:[{hiveId:request.hiveId,boxes:ids.slice(),kilograms:request.kilograms,frameIds:frameEvents.map(f=>f.frameId),returnedAt:null,sectional:{kind:'full-cycle-v1',transitionId,layoutId:old.id,bodyIds:ids.slice(),pairIds:[...pairs.keys()]}}]});
    const journalId=nextUniqueId(deps.makeId,used);if(!journalId)return fail('journal_id_unavailable');
    draft.records.push({id:journalId,date:at.slice(0,10),type:'Откачка мёда',hive:request.hiveId,family:'',text:request.kilograms+' кг · '+ids.length+' медовых корпусов',extractionId:transitionId,media:[]});
   }
   const auditId=nextUniqueId(deps.makeId,used);if(!auditId)return fail('audit_id_unavailable');
-  draft.auditLog.push({id:auditId,type:extract?'sectional_honey_extracted':'sectional_honey_installed',at,hiveId:request.hiveId,transitionId,bodyIds:ids.slice()});
+  draft.auditLog.push({id:auditId,type:end?'sectional_honey_season_ended':extract?'sectional_honey_extracted':'sectional_honey_installed',at,hiveId:request.hiveId,transitionId,bodyIds:ids.slice()});
   const replayErrors=inspect(draft,deps);if(replayErrors.length)return fail('historical_replay_invalid',replayErrors);
   return {ok:true,kind:'unsaved_candidate',expectedRevisionId:request.expectedRevisionId,draft,evidence};
  }catch(error){return fail('full_honey_physical_candidate_failed',{message:error?.message||String(error)});}
