@@ -246,9 +246,9 @@ function op07Request(prepared,overrides={}){
 // no working-apiary data, no production DB.
 const Stock=appWindow.PasekaSectionalStockPairs,Persistence=appWindow.PasekaSectionalHoneyPersistence;
 const date=n=>'2026-11-'+n+'T10:00:00.000Z';
-function setupFour(){
+function setupFour(purpose='early'){
  const p=prepareOP07Fixture(),s=p.fixture.state;
- p.layout.honeyStack.purpose='early';
+ p.layout.honeyStack.purpose=purpose;
  for(const [i,id] of ['honey3','honey4'].entries()){
   s.equipmentInventory.bodies[id]={id,kind:'honey',condition:'good',spec:{profileId:PROFILE,kind:'honey',framesPerBox:10,frame:{heightMm:180}},pairId:'honey-pair-2',storageLocation:'Склад',events:[],frames:honeyFrames(id)};
   s.equipmentLabels.bodies[id]=i===0?'ААЧ':'ААШ';
@@ -262,7 +262,7 @@ function setupFour(){
  p.deps.PasekaSectionalOperationCoordinator=Coordinator;
  return p;
 }
-function extract(p,state,at=date(18)){
+function extract(p,state,at=date(18),override={}){
  const old=state.sectionalLayouts[0],target=structuredClone(old),op=state.sectionalTechProcesses[0].state.operations.find(o=>o.operationId==='OP-07');
  const items=state.equipmentInventory.items;
  const itemMoves=old.honeyStack.excluders.map(e=>({itemId:e.itemId,location:{type:'storage',label:'Склад'}}));
@@ -272,7 +272,7 @@ function extract(p,state,at=date(18)){
   for(const id of [stack.coverItemId,stack.topRiserItemId])itemMoves.push({itemId:id,location:{type:'hive',hiveId:'h1',stackId:stack.id}});
  }
  delete target.honeyStack;
- return Coordinator.prepareFullHoneyPhysicalTransition(state,{userConfirmed:true,expectedRevisionId:state.meta.revisionId,kind:'extract',hiveId:'h1',techProcessId:'tp-h1',occurredAt:at,kilograms:22,layout:target,itemMoves,bodyStorageMoves:old.honeyStack.bodyIds.map(bodyId=>({bodyId,storageLocation:'Склад'}))},p.deps);
+ return Coordinator.prepareFullHoneyPhysicalTransition(state,{userConfirmed:true,expectedRevisionId:state.meta.revisionId,kind:'extract',hiveId:'h1',techProcessId:'tp-h1',occurredAt:at,kilograms:22,layout:target,itemMoves,bodyStorageMoves:old.honeyStack.bodyIds.map(bodyId=>({bodyId,storageLocation:'Склад'})),...override},p.deps);
 }
 function install(p,state,ids,at=date(20)){
  const target=structuredClone(state.sectionalLayouts[0]),itemMoves=[];
@@ -339,5 +339,31 @@ test('B07 stock regroup excludes unknown or incompatible honey geometry without 
   },p.deps);
   assert.equal(result.ok,false,caseName+' must reject regroup');
   assert.deepEqual(state,before,caseName+' must not change source or history');
+ }
+});
+
+const autumnConfirm={kind:'season_end',kilograms:null,seasonEndedConfirmed:true,honeyBodiesRemovedForProcessingConfirmed:true,excludersStoredConfirmed:true,coversReinstalledConfirmed:true};
+test('OP10 removes main honey stack to processing without falsely recording extraction; season cannot reopen',()=>{
+ const p=setupFour('main'),s=p.fixture.state;
+ s.equipmentInventory.bodies.honey4.frames[9].status='nectar';
+ const before=structuredClone(s), result=extract(p,s,date(18),autumnConfirm);
+ assert.equal(result.ok,true,JSON.stringify(result));assert.deepEqual(s,before);
+ const d=result.draft,t=d.sectionalTechProcesses[0].state.honeyTransitions.at(-1);
+ assert.equal(d.sectionalLayouts[0].honeyStack,undefined);assert.equal(d.sectionalLayouts[0].stacks.length,3);
+ assert.equal(t.kind,'season_end');assert.equal(t.kilograms,null);assert.deepEqual(t.frameEvents,[]);
+ assert.deepEqual(d.extractions,[]);assert.deepEqual(d.records,[]);
+ assert.equal(d.equipmentInventory.bodies.honey4.frames[9].status,'nectar');
+ assert.equal(d.equipmentInventory.bodies.honey4.storageLocation,'Склад');
+ assert.equal(d.equipmentInventory.items['ex-left'].location.type,'storage');
+ assert.deepEqual(Coordinator.inspect(d,p.deps),[]);
+ assert.equal(install(p,d,['honey1','honey2']).error,'season_already_ended');
+ const broken=structuredClone(d);broken.sectionalTechProcesses[0].state.honeyTransitions[0].seasonEndedConfirmed=false;
+ assert.ok(Coordinator.inspect(broken,p.deps).some(e=>e.details?.reason==='season_end_confirmation_missing'));
+});
+test('OP10 rejects unconfirmed processing, early honey, forged weight and stale revision without mutation',()=>{
+ for(const [purpose,overrides] of [['main',{seasonEndedConfirmed:false}],['main',{coversReinstalledConfirmed:false}],['main',{kilograms:20}],['main',{expectedRevisionId:'stale'}],['early',{}]]){
+  const p=setupFour(purpose),s=p.fixture.state,before=structuredClone(s);
+  const result=extract(p,s,date(18),{...autumnConfirm,...overrides});
+  assert.equal(result.ok,false,JSON.stringify(overrides));assert.deepEqual(s,before);
  }
 });
